@@ -13,8 +13,8 @@
     <img src="https://img.shields.io/badge/Obtainium-Add_to_Obtainium-blue?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Add to Obtainium" />
   </a>
   &nbsp;&nbsp;
-  <a href="https://github.com/ShubhamJ010/ghost-hid/releases/tag/v0.2.3">
-    <img src="https://img.shields.io/badge/Release-v0.2.3-00C853?style=for-the-badge&logo=github&logoColor=white" height="38" alt="Download Release v0.2.3" />
+  <a href="https://github.com/ShubhamJ010/ghost-hid/releases/tag/v0.4.0">
+    <img src="https://img.shields.io/badge/Release-v0.4.0-00C853?style=for-the-badge&logo=github&logoColor=white" height="38" alt="Download Release v0.4.0" />
   </a>
   &nbsp;&nbsp;
   <a href="https://github.com/ShubhamJ010/ghid-cli">
@@ -57,9 +57,9 @@ Pair once through system Bluetooth settings and start sending inputs immediately
 </p>
 
 <p align="center">
-  <img src="docs/images/screenshot-dashboard.png" width="24%" alt="Dashboard screen" />
+  <img src="docs/images/screenshot-dashboard.jpg" width="24%" alt="Dashboard screen" />
   <img src="docs/images/screenshot-payload.png" width="24%" alt="Secure payload drawer" />
-  <img src="docs/images/screenshot-combos.png" width="24%" alt="Combos screen" />
+  <img src="docs/images/screenshot-combos.jpg" width="24%" alt="Combos screen" />
   <img src="docs/images/screenshot-trackpad.png" width="24%" alt="Trackpad screen" />
 </p>
 
