@@ -11,8 +11,8 @@ Complete architectural, operational, protocol, and decision documentation for Gh
 - [System Architecture Specification](architecture.md): Subsystem topology, foreground service lifecycle, dual-report HID descriptor bytecode, and security model.
 - [Execution and Lifecycle Flows](flows.md): Sequence diagrams for login sequences, combo execution, Bluetooth SDP handshakes, and ACPI sleep teardown.
 - [Wire and Report Protocol Specification](protocol-spec.md): Binary report payloads, L2CAP channels, USB HID scancode translation table, and ADB intent extras.
-- [Troubleshooting and Operational Runbook](troubleshooting.md): Diagnosis for ADB transport drops, Windows driver binding issues, Bluetooth desync, and Keychain access over SSH.
-- [Automation and Agent Integration Guide](agent-integration.md): Machine-readable `--json` schemas, exit codes, and integration recipes.
+- [Troubleshooting and Operational Runbook](troubleshooting.md): Diagnosis for ADB transport drops, Windows driver binding issues, Bluetooth desync, secure payloads, and cache mismatch.
+- [Automation and Agent Integration Guide](agent-integration.md): Envelope v2, exit codes, dry-run, idempotency, schema discovery, and library/execution recipes.
 - [Android Build Toolchain](build-and-toolchain.md): Gradle release pipeline, R8 optimization, and APK signing.
 - [Headless Android App Prompt](prompts/headless-android-app.md): Autonomous agent prompt to build a UI-less Bluetooth HID gateway from scratch.
 
@@ -35,3 +35,4 @@ Complete architectural, operational, protocol, and decision documentation for Gh
 - [ADR-013: Combo Emoji Icon Override](decisions/ADR-013-combo-emoji-icon-override.md)
 - [ADR-014: Raw Snippets, Security Boundary, and Material 3 Expressive Controls](decisions/ADR-014-raw-snippets-security-boundary-and-m3-expressive-controls.md)
 - [ADR-015: Unified Bracket Sequence DSL and Payload Subsystem](decisions/ADR-015-unified-bracket-sequence-dsl-and-payloads.md)
+- [ADR-016: Android App as the Only Library SSOT and Agent-Native CLI Contract v2](decisions/ADR-016-android-ssot-agent-native-cli.md)

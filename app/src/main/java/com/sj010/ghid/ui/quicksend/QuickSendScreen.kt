@@ -79,9 +79,11 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -93,7 +95,10 @@ import com.sj010.ghid.domain.parser.SequenceAnalyzer
 import com.sj010.ghid.service.HidService
 import com.sj010.ghid.ui.combos.editor.ComboEditorScreen
 import com.sj010.ghid.ui.common.os.OsGlyph
+import com.sj010.ghid.ui.common.sequence.PayloadSuggestionRow
 import com.sj010.ghid.ui.common.sequence.SequencePreview
+import com.sj010.ghid.ui.common.sequence.applyPayloadCompletion
+import com.sj010.ghid.ui.common.sequence.findPayloadCompletion
 import com.sj010.ghid.ui.common.sequence.formatStepCount
 import com.sj010.ghid.ui.theme.ExpressiveShapes
 import kotlinx.coroutines.launch
@@ -117,6 +122,9 @@ fun QuickSendOverlay(
     val knownPayloads = remember(payloadsSnapshot) {
         GhostHidApp.instance.payloadRepository.knownNames()
     }
+    val payloadNames = remember(payloadsSnapshot) {
+        payloadsSnapshot.map { it.name }.distinct()
+    }
 
     val serviceTargetDevice by service?.targetDeviceState?.collectAsState()
         ?: remember { mutableStateOf(null) }
@@ -126,8 +134,15 @@ fun QuickSendOverlay(
         ?: remember { mutableStateOf(initialTargetOs ?: TargetOs.WINDOWS) }
     val currentOs = detectedOs
 
-    var scheme by rememberSaveable { mutableStateOf("") }
+    var schemeField by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(""))
+    }
+    val scheme = schemeField.text
     var editorScheme by remember { mutableStateOf<String?>(null) }
+
+    fun setScheme(text: String) {
+        schemeField = TextFieldValue(text, TextRange(text.length))
+    }
 
     val analysis = remember(scheme, currentOs) { SequenceAnalyzer.analyze(scheme, currentOs) }
     val imeVisible = WindowInsets.isImeVisible
@@ -221,7 +236,7 @@ fun QuickSendOverlay(
                     if (history.isEmpty()) {
                         item {
                             QuickSendEmptyState(
-                                onPickExample = { picked -> scheme = picked },
+                                onPickExample = { picked -> setScheme(picked) },
                                 modifier = Modifier.padding(top = 8.dp)
                             )
                         }
@@ -230,7 +245,7 @@ fun QuickSendOverlay(
                             QuickSendHistoryCard(
                                 entry = entry,
                                 onRerun = {
-                                    scheme = entry.scheme
+                                    setScheme(entry.scheme)
                                     send(entry.scheme, record = true)
                                 },
                                 onSave = {
@@ -266,17 +281,18 @@ fun QuickSendOverlay(
             ) {
                 if (it) {
                     QuickSendComposerDock(
-                        scheme = scheme,
+                        scheme = schemeField,
                         analysis = analysis,
                         knownPayloads = knownPayloads,
+                        payloadNames = payloadNames,
                         compactPreview = imeVisible,
                         targetOs = currentOs,
-                        onSchemeChange = { scheme = it },
-                        onClear = { scheme = "" },
+                        onSchemeChange = { schemeField = it },
+                        onClear = { schemeField = TextFieldValue("") },
                         onPaste = {
                             val clip = clipboard.getText()?.text
                             if (!clip.isNullOrBlank()) {
-                                scheme = clip.trim()
+                                setScheme(clip.trim())
                             }
                         },
                         onSend = { send(scheme, record = true) }
@@ -457,17 +473,21 @@ private fun QuickSendSheetHeader(
 
 @Composable
 private fun QuickSendComposerDock(
-    scheme: String,
+    scheme: TextFieldValue,
     analysis: SequenceAnalysis,
     knownPayloads: Set<String>,
+    payloadNames: List<String>,
     compactPreview: Boolean,
     targetOs: TargetOs = TargetOs.WINDOWS,
-    onSchemeChange: (String) -> Unit,
+    onSchemeChange: (TextFieldValue) -> Unit,
     onClear: () -> Unit,
     onPaste: () -> Unit,
     onSend: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
+    val payloadCompletion = remember(scheme, payloadNames) {
+        findPayloadCompletion(scheme.text, scheme.selection, payloadNames)
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -516,7 +536,7 @@ private fun QuickSendComposerDock(
                     )
                 },
                 trailingIcon = {
-                    if (scheme.isNotEmpty()) {
+                    if (scheme.text.isNotEmpty()) {
                         IconButton(onClick = onClear) {
                             Icon(Icons.Default.Clear, contentDescription = "Clear sequence", modifier = Modifier.size(18.dp))
                         }
@@ -537,6 +557,15 @@ private fun QuickSendComposerDock(
                     unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                 )
             )
+
+            if (payloadCompletion != null) {
+                PayloadSuggestionRow(
+                    suggestions = payloadCompletion.suggestions,
+                    onPick = { name ->
+                        onSchemeChange(applyPayloadCompletion(scheme.text, payloadCompletion, name))
+                    }
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

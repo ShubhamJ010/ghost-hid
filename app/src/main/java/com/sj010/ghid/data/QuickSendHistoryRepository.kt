@@ -54,6 +54,20 @@ class QuickSendHistoryRepository(private val context: Context) {
         persist(emptyList())
     }
 
+    /** Replaces history with a backup snapshot, trimmed to the current retention limit. */
+    fun replaceAll(entries: List<QuickSendEntry>) {
+        val limit = try {
+            GhostHidApp.instance.settingsRepository.settings.value.quickSendHistoryLimit
+        } catch (_: Exception) { QuickSendHistoryPolicy.MAX_ENTRIES }
+        val cleaned = entries
+            .map { it.copy(scheme = it.scheme.trim()) }
+            .filter { it.scheme.isNotEmpty() }
+            .distinctBy { it.scheme }
+            .take(limit.coerceAtLeast(1))
+        _entries.value = cleaned
+        persist(cleaned)
+    }
+
     private fun persist(items: List<QuickSendEntry>) {
         scope.launch { store.write(items) }
     }

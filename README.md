@@ -47,6 +47,8 @@ Pair once through system Bluetooth settings and start sending inputs immediately
 - **Landscape stream deck.** Rotate the phone horizontally into a full-bleed macro grid with hardware action slots, customizable button shapes, and a quick payload drawer.
 - **Hardware-encrypted payload vault.** Secure login credentials and repetitive text with Android Keystore hardware-backed encryption for one-tap automated typing.
 - **ADB and CLI companion.** Automate keystrokes, shortcuts, raw hex reports, and mouse clicks from terminal scripts or agent workflows using [ghid-cli](https://github.com/ShubhamJ010/ghid-cli).
+- **Single source of truth on the phone.** Saved combos and payloads live in app-private storage; secure values stay in Android Keystore. The CLI is an executor/interface with a read-only mirror cache (ADR-016).
+- **Portable backup and restore.** Settings > Backup & Restore exports or imports combos, payloads, preferences, pins, and quick-send history as JSON through the system file picker. Secure payload values are excluded; restore validates and confirms before merging.
 
 ## Interface overview
 
@@ -134,16 +136,25 @@ git clone https://github.com/ShubhamJ010/ghid-cli.git
 cd ghid-cli
 go build -o ghid ./cmd/ghid
 
-# Send commands over ADB
-ghid login
+# Send commands over ADB (Android app is the library SSOT)
+ghid login                          # runs saved "Login" combo on the phone
 ghid lock
-ghid combo "ctrl+shift+esc"
+ghid exec "{ctrl+shift+esc}"        # ad-hoc sequence, not saved
+ghid run "Open Terminal"            # saved combo by name
+ghid combos list --format json      # cached mirror of phone combos
 
-# Inject raw HID reports (Consumer, System, Keyboard, Mouse)
-ghid raw "e900" --hold 500ms       # Volume Up held for 500ms
-ghid raw "02" --id 3               # System Sleep
-ghid raw "0800040000000000" --id 1 # Win+A chord
+# Inject raw HID reports (Report ID inferred from byte length)
+ghid raw "e900" --hold 500ms        # 2 bytes -> Report 4 (Consumer: Volume Up)
+ghid raw "02"                       # 1 byte  -> Report 3 (System Sleep)
+ghid raw "0800040000000000"         # 8 bytes -> Report 1 (Keyboard: Win+A)
+
+# Save changes into the Android app library
+ghid save "Open Terminal" "{mod+r}{500ms}terminal{Enter}"
+ghid payloads set password --secure --stdin
+ghid sync                           # refresh cache from Android (Android -> cache only)
 ```
+
+See the [ghid-cli README](https://github.com/ShubhamJ010/ghid-cli) and [ADR-016](docs/decisions/ADR-016-android-ssot-agent-native-cli.md) for the full contract.
 
 ## Building from source
 

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-21
+
+### Added
+- **Android-owned library storage (SSOT) and CLI cache mirroring.** Combos and payloads are owned by Android storage, with `HidCommandReceiver` and `HidService` mirroring updates to the CLI cache for contract v2.
+- **Settings > Backup & Restore.** Export or import a versioned JSON snapshot of combos, payloads, preferences, pinned favorites, and quick-send history through the system file picker. Imports merge combos and payloads by name, replace preferences/pins/history, validate entries, and confirm before applying. Secure payload values are scrubbed from exports and never imported; existing Keystore secrets are preserved.
+- **Payload autocomplete in sequence fields.** Quick Send and the combo editor suggest existing payload names (`NAME` / `NAME_VALUE`) while typing `{...}`.
+- **Data extraction rules** (`data_extraction_rules.xml`) and updated ProGuard rules for release builds.
+- **ADR-016** documenting the Android SSOT and agent-native CLI architecture.
+
+### Changed
+- Aligned `README.md`, `docs/architecture.md`, `docs/flows.md`, `docs/protocol-spec.md`, `docs/agent-integration.md`, and `docs/troubleshooting.md` with the SSOT model.
+- Removed unused payload helper code.
+
 ## [0.2.3] - 2026-11-18
 
 ### Added

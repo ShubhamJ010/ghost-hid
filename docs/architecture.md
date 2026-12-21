@@ -12,9 +12,7 @@ The system comprises three physical or logical tiers:
 ```mermaid
 flowchart TB
     subgraph Host["Host Workstation (macOS / Linux)"]
-        CLI["ghid CLI (Go Binary)"]
-        Keychain[("macOS Keychain / Vault")]
-        CLI <--> Keychain
+        CLI["ghid CLI (Go Binary + read-only cache)"]
     end
 
     subgraph Phone["Android Gateway (API 28+)"]
@@ -45,7 +43,7 @@ flowchart TB
     classDef target fill:#FEF9E7,stroke:#F39C12,stroke-width:2px,color:#7D6608
     classDef storage fill:#EAECEE,stroke:#5D6D7E,stroke-width:2px,color:#1B2631
 
-    class CLI,Keychain host
+    class CLI host
     class ADBServer,Receiver,Service,BTDaemon phone
     class StatusFile storage
     class BTHost,OSInput target
@@ -53,7 +51,14 @@ flowchart TB
 
 ## Android Gateway Subsystem
 
-The Android package `com.sj010.ghid` is the single shipping app. It has a launcher activity (`MainActivity`, Material 3 Expressive dashboard, Combo Studio, trackpad, and a landscape stream-deck surface), but the gateway itself never depends on the UI: `HidService` is an always-on foreground service that can be started, stopped, and commanded entirely over ADB with the screen off. A separate headless build is no longer maintained — see `docs/prompts/headless-android-app.md` if you want to code your own.
+The Android package `com.sj010.ghid` is the single shipping app and the only source of truth for saved combos and payloads. It has a launcher activity (`MainActivity`, Material 3 Expressive dashboard, combo editor, trackpad, and a landscape stream deck), but the gateway never depends on the UI: `HidService` is an always-on foreground service that can be started, stopped, and commanded entirely over ADB with the screen off. A separate headless build is no longer maintained — see `docs/prompts/headless-android-app.md` if you want to code your own.
+
+### Library Storage (SSOT)
+- Combos and payloads are stored in app-private `context.filesDir/{combos,payloads}.json`.
+- Secure payload values live only in `AndroidKeystoreVault`; disk copies store `value: ""`.
+- On first launch the app copies legacy files from `getExternalFilesDir(null)` into `filesDir` once. Secure values found in a legacy file are moved into Keystore and the file is rewritten scrubbed.
+- External files at `/sdcard/Android/data/com.sj010.ghid/files/{combos,payloads}.json` are a scrubbed mirror for the CLI cache. The app rewrites them on every library mutation and on `cmd=state_export`.
+- See ADR-016 and `docs/protocol-spec.md` section 5.
 
 ### Service Lifecycle and Notification Channel
 The gateway implements `android.app.Service` as an ongoing foreground service:
@@ -104,7 +109,7 @@ Total keyboard input report size: 8 bytes.
 - Bytes 2-7: Up to 6 simultaneous HID usage codes.
 
 ### ADB IPC and Intent Routing
-The Android application defines `HidCommandReceiver` in `android/app/src/main/AndroidManifest.xml` with `exported="true"`.
+The Android application defines `HidCommandReceiver` in `app/src/main/AndroidManifest.xml` with `exported="true"` and `android:permission="android.permission.DUMP"` (ADB shell holds it). `HidService` uses the same permission. The manifest also sets `allowBackup="false"`, `fullBackupContent="false"`, `dataExtractionRules`, and `usesCleartextTraffic="false"`.
 The host triggers actions by sending broadcast intents through ADB:
 
 ```bash
@@ -125,12 +130,20 @@ Supported intent actions and parameters:
 | `lock` (or action `ACTION_LOCK`) | none | Dispatches `Win + L` (`cmd+ctrl+q` on macOS targets) |
 | `sleep` | none | System Control Sleep (macOS targets run the sleep combo instead) |
 | `type` (or action `ACTION_TYPE`) | `--es text "<string>"` | Translates ASCII characters into down/up report pairs |
-| `combo` | `--es keys "<tokens>"` | Parses chord tokens and dispatches timed reports |
+| `combo` | `--es keys "<tokens>"` | Executes a saved combo name or ad-hoc sequence on the phone; resolves saved payloads and Keystore secrets. Optional `--es payloads_b64` carries ephemeral JSON overrides |
 | `mouse` | `--es action "<token>"` | Emits mouse button or wheel reports (Report ID 2) |
 | `media` | `--es key "<token>"` | Consumer-control keys: play/pause, next, prev, volup, voldown, mute |
 | `raw` | `--es hex "<hex>"` `[--es id <n>]` | Sends an explicit raw report; Report ID inferred from length when omitted |
 | `status` | none | Forces immediate write of current status to flash |
 | `stop` | none | Cleans up connections, unregisters SDP, and kills service |
+| `combo_save` | `--es name`, `--es sequence`, optional `--es os`, `--es emoji`, `--es description`, `--ez favorite` | Upserts a combo; absent optional extras preserve existing values |
+| `combo_fav` | `--es name`, optional `--ez favorite` | Sets favorite, or toggles when absent |
+| `combo_delete` | `--es name` | Deletes a combo |
+| `payload_save` | `--es name`, `--es type`, `--es value_b64`, optional `--ez secure true` | Upserts a payload; secure values go to Keystore; raw hex validated; `type=raw` with empty value clears |
+| `payload_delete` | `--es name` | Deletes a payload and its Keystore entry |
+| `state_export` | none | Rewrites internal library files and the scrubbed external mirror |
+
+The library commands are handled synchronously by `HidCommandReceiver` with boundary validation, so `am broadcast` completes after the write. `cmd=combo` resolves saved names and payload references on the phone; `payloads_b64` overrides are ephemeral and never saved.
 
 The service itself is started with no extras at all:
 
@@ -157,83 +170,63 @@ The service writes status snapshots to `/sdcard/Android/data/com.sj010.ghid/file
 
 The host CLI inspects this file with `adb shell cat <path>` to verify readiness before dispatching keystrokes — it reads exactly one path and falls back to an offline status if the file is missing or malformed (no compatibility probing of legacy locations). The Android UI mirrors the passive host OS fingerprint (ADR-007) into the same `status.json`, from which it picks the OS logo, the default combo filter, and the pinned/most-used scoping.
 
+The same external `files/` directory holds the scrubbed library mirror (`combos.json`, `payloads.json`). The CLI triggers `state_export` and reads those two files to fill its read-only cache at `~/.config/ghid/cache/{combos,payloads,meta}.json`. Schemas and the new library commands are in `docs/protocol-spec.md` section 5.
+
 ---
 
 ## Host CLI Subsystem (`ghid`)
 
-The host CLI is implemented in Go as a static binary. The codebase uses deep module boundaries with clear separation between interface, business logic, and transport execution.
+The host CLI is a Go binary. The Android app is the only source of truth for saved combos and payloads; the CLI is an executor and interface with a read-only mirror cache. See ADR-016.
 
 ```mermaid
 flowchart TD
-    subgraph UI_Layer["Presentation Layer"]
-        CLIHandler["cli.App (Command Router)"]
-        InteractiveTUI["tui.Model (Bubble Tea / Lip Gloss)"]
-        ComboStudio["tui.ComboStudio (Interactive Macro Editor)"]
-        PayloadStudio["tui.PayloadStudio (Variable & Secret Vault)"]
-        QuickSendView["tui.QuickSend (Type / Raw Modal)"]
-        JSONFormatter["JSON Output Serializer"]
-    end
+    CLIHandler["cli.App (registry in schema.go + handlers in commands.go)"]
+    TUI["tui.Model (minimal cached dashboard)"]
+    Contract["Envelope + exit codes 0/1/2/3 + schema + dry-run + idempotency"]
+    GatewayCtrl["gateway.Controller"]
+    Library["library models + validation"]
+    Cache["cache.Store (~/.config/ghid/cache, 0700/0600)"]
+    Config["config.Store (~/.config/ghid/config.json)"]
+    HID["hid parsers and key catalog"]
+    ADB["adb.Manager (broadcasts + mirror read)"]
 
-    subgraph Core_Logic["Core Gateway & Domain Layer"]
-        GatewayCtrl["gateway.Controller Interface"]
-        GatewayImpl["gateway.Gateway"]
-        HIDEngine["hid.Actions & Unified Bracket Parser"]
-        ComboStore["combos.Store (~/.config/ghid/combos.json)"]
-        PayloadStore["payloads.Store (~/.config/ghid/payloads.json)"]
-        ConfigStore["config.Store (~/.config/ghid/config.json)"]
-        Vault["vault.Vault (macOS Keychain / In-Memory)"]
-    end
-
-    subgraph Transport_Layer["Transport & System Execution Layer"]
-        ADBManager["adb.Manager"]
-        Runner["adb.Runner Interface (ExecRunner)"]
-        NativeKeychain["keychain.MacOSKeychain (/usr/bin/security)"]
-        SubprocessOS["os/exec (Local Shell Execution)"]
-    end
-
-    CLIHandler --> InteractiveTUI
-    CLIHandler --> ComboStudio
-    CLIHandler --> PayloadStudio
-    CLIHandler --> JSONFormatter
-
-    InteractiveTUI --> ComboStudio
-    InteractiveTUI --> PayloadStudio
-    InteractiveTUI --> QuickSendView
-
+    CLIHandler --> TUI
+    CLIHandler --> Contract
     CLIHandler --> GatewayCtrl
-    InteractiveTUI --> GatewayCtrl
-    ComboStudio --> ComboStore
-    PayloadStudio --> PayloadStore
-
-    GatewayCtrl <|-- GatewayImpl
-    GatewayImpl --> HIDEngine
-    GatewayImpl --> ADBManager
-    GatewayImpl --> Vault
-
-    ComboStore --> HIDEngine
-    PayloadStore --> Vault
-    HIDEngine ..> PayloadStore : "Resolves {NAME} payload references"
-    ConfigStore --> GatewayImpl
-
-    ADBManager --> Runner
-    Runner --> SubprocessOS
-    Vault --> NativeKeychain
-    NativeKeychain --> SubprocessOS
+    CLIHandler --> Cache
+    TUI --> GatewayCtrl
+    TUI --> Cache
+    GatewayCtrl --> HID
+    GatewayCtrl --> ADB
+    GatewayCtrl --> Config
+    CLIHandler --> Library
+    Cache --> Library
+    ADB -->|ACTION_CMD broadcasts| Phone["HidCommandReceiver / HidService"]
 
     classDef ui fill:#E8EAF6,stroke:#3F51B5,stroke-width:2px,color:#1A237E
     classDef domain fill:#E0F2F1,stroke:#009688,stroke-width:2px,color:#004D40
     classDef transport fill:#FFF3E0,stroke:#FB8C00,stroke-width:2px,color:#E65100
+    class CLIHandler,TUI,Contract ui
+    class GatewayCtrl,Library,Cache,Config,HID domain
+    class ADB transport
 ```
+
+The CLI keeps no library store, credential vault, or sync pusher. Saved combos and payloads live only in the Android app; the CLI cache is read-only and refreshed from the scrubbed external mirror. Library edits go to the phone as synchronous broadcasts (`combo_save`, `combo_fav`, `combo_delete`, `payload_save`, `payload_delete`, `state_export`). The interactive TUI only lists cached items and sends run/type/refresh actions.
 
 ---
 
 ## Security Model
 
 ### Credential Handling
-Automated login requires passing sensitive user passwords to the target host. To avoid storing credentials in plaintext on disk:
-- On macOS, credentials are saved to the user's login Keychain using `/usr/bin/security add-generic-password -s ghost-hid -a <username> -w <password> -U`.
-- Retrieval occurs in memory only when executing `ghid login`. The password is never written to log files, disk caches, or terminal logs.
-- The password string is converted into a sequence of HID keycode down/up reports and passed directly over ADB. Once transmitted, the string buffer is dereferenced.
+Secure payload values live only on the phone in `AndroidKeystoreVault`. Saved combos reference payloads by name (for example `{USERNAME}`, `{PASSWORD}`); the phone resolves them during `cmd=combo` execution. The CLI never receives or caches secure values. `ghid payloads show` on a secure payload returns `secure_payload_device_only`; `ghid run --dry-run` previews it as `•••••••• (device only)`. Non-secure payloads and combos live in app-private `context.filesDir` storage, while the external mirror is a scrubbed copy for the CLI cache.
+
+### Manual Backup & Restore
+Settings > Backup & Restore writes and reads a versioned `ghosthid-backup` JSON file through the Storage Access Framework. Exports include combos, payloads, preferences, pinned favorites, and quick-send history. The file is unencrypted and contains non-secure payload values; secure payload values are always blanked, including copies embedded in combos. Imports validate names, sequences, raw hex, and size limits, show a confirmation summary, merge combos and payloads by name, replace preferences/pins/history, and never import secret values or demote existing Keystore secrets. Because the file is user-chosen and portable, this does not enable Android cloud backup or device transfer.
+
+### Android App Hardening
+- Manifest: backup and device transfer are disabled; cleartext traffic is disabled; exported `HidService` and `HidCommandReceiver` require `android.permission.DUMP`.
+- `HidCommandReceiver` accepts only an allowlisted set of actions and validates names, emoji, raw hex, base64 values, and sequences at the boundary.
+- R8 keep rules cover the manifest components, domain models, and kotlinx.serialization used over ADB.
 
 ### Device Pairing and Bluetooth Authentication
 - Bluetooth HID runs on standard Bluetooth Classic security mode 4 with Secure Simple Pairing (SSP).
@@ -264,7 +257,7 @@ Generic system/laptop icons are superseded by branded vector silhouettes:
 - `ic_os_windows.xml`: Canonical 4-pane silhouette for Windows targets.
 - `ic_os_linux.xml`: Canonical silhouette for Linux targets.
 - Uniformly rendered via `OsGlyph(os = targetOs, modifier, tint)`.
-- Combo identity uses `ComboGlyph(combo, size, tint)`: the combo's optional `emoji` metadata wins, otherwise it delegates to the target OS logo. The same emoji replaces the `[win]` / `[mac]` / `[linux]` badge in `ghid combo list` and the TUI.
+- Combo identity uses `ComboGlyph(combo, size, tint)`: the combo's optional `emoji` metadata wins, otherwise it delegates to the target OS logo. The same emoji replaces the `[win]` / `[mac]` / `[linux]` badge in `ghid combos list` and the TUI.
 - Quick Send header merges the previous toggle pill and lightning bolt into a single 44dp clover container (`ExpressiveShapes.Clover4Leaf`) holding the active `OsGlyph` or `ic_notification_ghost`.
 
 ### Inset-Aware PullDownShade Architecture

@@ -1281,17 +1281,15 @@ class HidService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun parsePayloadOverrides(base64Payloads: String?, legacyJson: String?): Map<String, String> {
-        val raw = when {
-            !base64Payloads.isNullOrBlank() -> try {
-                String(Base64.decode(base64Payloads, Base64.DEFAULT), Charsets.UTF_8)
-            } catch (e: Exception) {
-                log("Ignoring invalid payloads_b64: ${e.message}")
-                return emptyMap()
-            }
-            else -> legacyJson
+    private fun parsePayloadOverrides(base64Payloads: String?): Map<String, String> {
+        if (base64Payloads.isNullOrBlank()) return emptyMap()
+        val raw = try {
+            String(Base64.decode(base64Payloads, Base64.DEFAULT), Charsets.UTF_8)
+        } catch (e: Exception) {
+            log("Ignoring invalid payloads_b64: ${e.message}")
+            return emptyMap()
         }
-        if (raw.isNullOrBlank()) return emptyMap()
+        if (raw.isBlank()) return emptyMap()
         return try {
             val json = JSONObject(raw)
             buildMap {
@@ -1303,7 +1301,7 @@ class HidService : Service() {
                 }
             }
         } catch (e: Exception) {
-            log("Ignoring invalid payloads_json: ${e.message}")
+            log("Ignoring invalid payloads_b64 JSON: ${e.message}")
             emptyMap()
         }
     }
@@ -1361,8 +1359,7 @@ class HidService : Service() {
                         sendKey(mod, code, holdMs)
                     } else {
                         executeCombo(keys, parsePayloadOverrides(
-                            intent.getStringExtra("payloads_b64"),
-                            intent.getStringExtra("payloads_json")
+                            intent.getStringExtra("payloads_b64")
                         ))
                     }
                 }

@@ -173,7 +173,7 @@ this component must exist and must work from a cold, force-stopped process.
   warn about an unhandled HID report.
 - Changing the descriptor, report IDs, or subclasses invalidates an existing Windows pairing:
   the app should log `SDP registered` when `onAppStatusChanged(plugged, true)` fires, because
-  `ghid status --json` keys off `registered`.
+  `ghid status --format json` keys off `registered`.
 - Passive host OS fingerprinting (optional but expected by `status.json`): classify from the
   target's OUI, name, service UUIDs, and the caps-lock LED handshake, then persist into
   `os` / `os_confidence` / `detection_method`.
@@ -192,15 +192,15 @@ this component must exist and must work from a cold, force-stopped process.
 ## 9. Acceptance checklist — verify on the real phone, not in a unit test
 
 ```bash
-ghid doctor --json          # "GhostHID APK" check must pass for com.sj010.ghid
-ghid status --json          # reads status.json, exit 0 when connected
+ghid doctor --format json   # "GhostHID APK" check must pass for com.sj010.ghid
+ghid status --format json   # reads status.json, exit 0 when connected
 ghid start && ghid status   # service starts from a blank intent, SDP registered: true
-ghid combo "win+r"          # combo broadcast reaches the phone and the PC
-ghid quick "hello" --json   # type command
+ghid exec "{win+r}"         # ad-hoc combo broadcast reaches the phone and the PC
+ghid quick "hello" --format json  # type command
 ghid quick --raw "cd00"     # consumer report via inferred report ID 4
-ghid logs -n 50             # logcat lines tagged GHOST_HID
+ghid logs --lines 50        # logcat lines tagged GHOST_HID
 ghid filelog                # gateway.log content
-ghid sync --json            # push/pull combos + restart + reconnect
+ghid sync --format json     # refresh local cache from Android app mirror (Android -> cache only)
 ghid stop                   # clean shutdown, status.json shows offline
 ```
 
