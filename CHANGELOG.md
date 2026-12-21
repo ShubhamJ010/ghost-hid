@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Settings > Backup & Restore.** Export or import a versioned JSON snapshot of combos, payloads, preferences, pinned favorites, and quick-send history through the system file picker. Imports merge combos and payloads by name, replace preferences/pins/history, validate entries, and confirm before applying. Secure payload values are scrubbed from exports and never imported; existing Keystore secrets are preserved.
+- **Payload autocomplete in sequence fields.** Quick Send and the combo editor suggest existing payload names while typing `{...}`.
+
 ## [0.2.3] - 2026-11-18
 
 ### Added

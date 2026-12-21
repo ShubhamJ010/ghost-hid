@@ -2,12 +2,9 @@ package com.sj010.ghid.data
 
 import android.content.Context
 import com.sj010.ghid.domain.model.Payload
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -27,16 +24,20 @@ class PayloadRepository(
         encodeDefaults = true
     }
 
+    // App-private storage is the source of truth; secure values live only in
+    // AndroidKeystoreVault. The external file is a scrubbed mirror for the CLI
+    // cache and is never read back after migration.
     private val file: File
-        get() = File(context.getExternalFilesDir(null), "payloads.json")
+        get() = File(context.filesDir, FILE_NAME)
+
+    private val externalFile: File?
+        get() = context.getExternalFilesDir(null)?.let { File(it, FILE_NAME) }
 
     private val _payloads = MutableStateFlow<List<Payload>>(emptyList())
     val payloads: StateFlow<List<Payload>> = _payloads.asStateFlow()
 
     /** Deprecated alias for smooth UI migration */
     val snippets: StateFlow<List<Payload>> get() = payloads
-
-    private val scope = CoroutineScope(Dispatchers.IO)
 
     init {
         load()
@@ -51,20 +52,40 @@ class PayloadRepository(
     fun load(): List<Payload> {
         val f = file
         if (!f.exists() || f.length() == 0L) {
+            // One-time migration from the old external file.
+            val legacy = externalFile
+            if (legacy != null && legacy.exists() && legacy.length() > 0L) {
+                try {
+                    f.parentFile?.mkdirs()
+                    f.writeText(legacy.readText())
+                } catch (_: Exception) {}
+            }
+        }
+        if (!f.exists() || f.length() == 0L) {
             _payloads.value = emptyList()
             return emptyList()
         }
         return try {
             val content = f.readText()
             val list = json.decodeFromString<List<Payload>>(content)
-            // Populate secure payloads from Android Keystore
+            // Populate secure payloads from Android Keystore. If a legacy file
+            // still holds a plaintext secret, move it into the Keystore and
+            // rewrite the store so the plaintext copy is scrubbed.
+            var migrated = false
             val populated = list.map { p ->
                 if (p.secure) {
+                    val stored = p.value.orEmpty()
                     val secret = vault.get(p.name)
-                    p.copy(value = secret ?: "")
+                    if (secret.isNullOrEmpty() && stored.isNotEmpty()) {
+                        vault.set(p.name, stored)
+                        migrated = true
+                    }
+                    if (stored.isNotEmpty()) migrated = true
+                    p.copy(value = secret ?: stored)
                 } else p
             }
             _payloads.value = populated
+            if (migrated) save(populated)
             populated
         } catch (e: Exception) {
             emptyList()
@@ -73,16 +94,16 @@ class PayloadRepository(
 
     fun save(list: List<Payload>) {
         _payloads.value = list
-        scope.launch {
-            try {
-                // Strip secret values before writing to disk
-                val toSave = list.map { p ->
-                    if (p.secure) p.copy(value = "") else p
-                }
-                val content = json.encodeToString(toSave)
-                file.writeText(content)
-            } catch (ignored: Exception) {}
-        }
+        try {
+            // Strip secret values before writing internal storage or the CLI mirror.
+            val toSave = list.map { p ->
+                if (p.secure) p.copy(value = "") else p
+            }
+            val content = json.encodeToString(toSave)
+            file.parentFile?.mkdirs()
+            file.writeText(content)
+            externalFile?.writeText(content)
+        } catch (ignored: Exception) {}
     }
 
     fun ensureDefaults(): List<Payload> {
@@ -122,7 +143,7 @@ class PayloadRepository(
         val now = isoNow()
         val pType = if (type.equals("raw", ignoreCase = true)) "raw" else "type"
         if (secure) {
-            vault.set(cleanName, value)
+            if (value.isEmpty()) vault.delete(cleanName) else vault.set(cleanName, value)
         } else {
             vault.delete(cleanName)
         }
@@ -146,6 +167,55 @@ class PayloadRepository(
                 createdAt = now,
                 updatedAt = now
             ))
+        }
+        save(list)
+    }
+
+    /**
+     * Merge backup payloads into the live library. Backup secure values are
+     * always empty; existing Keystore secrets (and plaintext values promoted to
+     * secure) are preserved, never demoted or deleted by an import.
+     */
+    fun restoreMerge(incoming: List<Payload>) {
+        if (incoming.isEmpty()) return
+        val list = _payloads.value.toMutableList()
+        for (payload in incoming) {
+            val cleanName = payload.name.trim()
+            val pType = if (payload.isRaw) "raw" else "type"
+            val idx = list.indexOfFirst { it.name.equals(cleanName, ignoreCase = true) }
+            val existing = if (idx >= 0) list[idx] else null
+            val vaultName = existing?.name ?: cleanName
+            val now = isoNow()
+            val secure = payload.secure || existing?.secure == true
+            val value = when {
+                existing?.secure == true -> vault.get(vaultName) ?: existing.value.orEmpty()
+                secure -> existing?.value?.takeIf { it.isNotEmpty() }
+                    ?: vault.get(vaultName).orEmpty()
+                else -> payload.value.orEmpty()
+            }
+            if (secure && value.isNotEmpty()) vault.set(vaultName, value)
+            val restored = if (existing != null) {
+                existing.copy(
+                    type = pType,
+                    value = value,
+                    secure = secure,
+                    updatedAt = payload.updatedAt.ifEmpty { now }
+                )
+            } else {
+                Payload(
+                    name = cleanName,
+                    type = pType,
+                    value = value,
+                    secure = secure,
+                    createdAt = payload.createdAt.ifEmpty { now },
+                    updatedAt = payload.updatedAt.ifEmpty { now }
+                )
+            }
+            if (idx >= 0) {
+                list[idx] = restored
+            } else {
+                list.add(restored)
+            }
         }
         save(list)
     }
@@ -198,6 +268,11 @@ class PayloadRepository(
             names += "PLAY_PAUSE"
         }
         return names
+    }
+
+
+    companion object {
+        private const val FILE_NAME = "payloads.json"
     }
 }
 

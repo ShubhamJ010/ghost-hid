@@ -46,6 +46,17 @@ class PinnedFavoritesRepository(private val context: Context) {
         persist(updated)
     }
 
+    /** Replaces pins with a backup snapshot, keeping the one-combo-one-slot invariant. */
+    fun replaceAll(entries: List<PinnedFavorite>) {
+        var updated = emptyMap<Int, String>()
+        entries.sortedBy { it.slotId }.forEach { entry ->
+            updated = PinnedFavoritesPolicy.pin(updated, entry.slotId, entry.comboName)
+        }
+        if (updated == _pins.value) return
+        _pins.value = updated
+        persist(updated)
+    }
+
     private fun persist(pins: Map<Int, String>) {
         val entries = pins
             .map { (slotId, comboName) -> PinnedFavorite(slotId = slotId, comboName = comboName) }

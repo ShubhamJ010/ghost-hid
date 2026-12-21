@@ -16,6 +16,9 @@
     <application
         android:name=".GhostHidApp"
         android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:usesCleartextTraffic="false"
         android:label="GhostHID"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -35,6 +38,7 @@
             </intent-filter>
         </activity>
 
+        <!-- Exported only for the ADB shell (uid 2000 holds DUMP); no other app can invoke. -->
         <service
             android:name=".service.HidService"
             android:exported="true"
