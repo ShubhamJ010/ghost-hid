@@ -4,12 +4,9 @@ import android.content.Context
 import com.sj010.ghid.domain.model.Combo
 import com.sj010.ghid.domain.model.Payload
 import com.sj010.ghid.domain.model.TargetOs
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -29,13 +26,16 @@ class ComboRepository(
         encodeDefaults = true
     }
 
+    // App-private storage is the source of truth. The external file is a
+    // read-only mirror for the CLI cache; it never feeds the app after migration.
     private val file: File
-        get() = File(context.getExternalFilesDir(null), "combos.json")
+        get() = File(context.filesDir, FILE_NAME)
+
+    private val externalFile: File?
+        get() = context.getExternalFilesDir(null)?.let { File(it, FILE_NAME) }
 
     private val _combos = MutableStateFlow<List<Combo>>(emptyList())
     val combos: StateFlow<List<Combo>> = _combos.asStateFlow()
-
-    private val scope = CoroutineScope(Dispatchers.IO)
 
     init {
         load()
@@ -49,6 +49,16 @@ class ComboRepository(
 
     fun load(): List<Combo> {
         val f = file
+        if (!f.exists() || f.length() == 0L) {
+            // One-time migration from the old external file.
+            val legacy = externalFile
+            if (legacy != null && legacy.exists() && legacy.length() > 0L) {
+                try {
+                    f.parentFile?.mkdirs()
+                    f.writeText(legacy.readText())
+                } catch (_: Exception) {}
+            }
+        }
         if (!f.exists() || f.length() == 0L) {
             _combos.value = emptyList()
             return emptyList()
@@ -65,12 +75,16 @@ class ComboRepository(
 
     fun save(list: List<Combo>) {
         _combos.value = list
-        scope.launch {
-            try {
-                val content = json.encodeToString(list)
-                file.writeText(content)
-            } catch (ignored: Exception) {}
-        }
+        try {
+            val content = json.encodeToString(list)
+            file.parentFile?.mkdirs()
+            file.writeText(content)
+            externalFile?.writeText(content)
+        } catch (ignored: Exception) {}
+    }
+
+    companion object {
+        private const val FILE_NAME = "combos.json"
     }
 
     private val builtInEmoji = mapOf(
@@ -244,10 +258,37 @@ class ComboRepository(
         save(list)
     }
 
+    /** Merge backup combos into the live library, overwriting matching names in one write. */
+    fun restoreMerge(incoming: List<Combo>) {
+        if (incoming.isEmpty()) return
+        val list = _combos.value.toMutableList()
+        for (combo in incoming) {
+            val normalized = combo.copy(os = TargetOs.fromComboTag(combo.os).token)
+            val itemToSave = if (normalized.createdAt.isEmpty()) normalized.copy(createdAt = isoNow()) else normalized
+            autoProvision(itemToSave)
+            val idx = list.indexOfFirst { it.name.equals(itemToSave.name, ignoreCase = true) }
+            if (idx >= 0) {
+                list[idx] = itemToSave
+            } else {
+                list.add(itemToSave)
+            }
+        }
+        save(list)
+    }
+
     fun toggleFavorite(name: String) {
         val list = _combos.value.map {
             if (it.name.equals(name, ignoreCase = true)) {
                 it.copy(favorite = !it.favorite)
+            } else it
+        }
+        save(list)
+    }
+
+    fun setFavorite(name: String, favorite: Boolean) {
+        val list = _combos.value.map {
+            if (it.name.equals(name, ignoreCase = true)) {
+                it.copy(favorite = favorite)
             } else it
         }
         save(list)

@@ -1,5 +1,9 @@
 package com.sj010.ghid.ui.settings
 
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -37,9 +41,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Palette
@@ -52,6 +59,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -73,6 +81,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,18 +90,30 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sj010.ghid.GhostHidApp
+import com.sj010.ghid.data.BackupException
+import com.sj010.ghid.data.BackupManager
+import com.sj010.ghid.data.ImportPlan
 import com.sj010.ghid.domain.model.AppSettings
+import com.sj010.ghid.domain.model.BackupFile
 import com.sj010.ghid.domain.model.InteractiveVolumeKeyMode
 import com.sj010.ghid.domain.model.OsOverrideMode
 import com.sj010.ghid.domain.model.ThemeMode
 import com.sj010.ghid.domain.model.UsageTrackingScope
 import com.sj010.ghid.ui.theme.ExpressiveShapes
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -104,11 +125,152 @@ fun SettingsScreen(
     val repository = GhostHidApp.instance.settingsRepository
     val settings by repository.settings.collectAsState()
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val backupManager = remember { BackupManager(GhostHidApp.instance) }
 
     var showResetDialog by remember { mutableStateOf(false) }
 
     // Keep the settings list compact: only one category can be open at a time.
     var expandedCategory by remember { mutableStateOf<String?>(null) }
+    var backupStatus by remember { mutableStateOf<BackupStatus?>(null) }
+    var pendingImport by remember { mutableStateOf<ImportPlan?>(null) }
+    var importBusy by remember { mutableStateOf(false) }
+    var exportBusy by remember { mutableStateOf(false) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        exportBusy = true
+        backupStatus = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val export = backupManager.buildExport()
+                    writeBackupText(context, uri, export.json)
+                    export
+                }
+            }
+            exportBusy = false
+            backupStatus = result.fold(
+                onSuccess = { export ->
+                    BackupStatus(
+                        text = "Exported ${export.combos} combos, ${export.payloads} payloads " +
+                            "(${export.securePayloads} secure values omitted), " +
+                            "${export.pinnedFavorites} pins, ${export.history} history entries.",
+                        isError = false
+                    )
+                },
+                onFailure = { err ->
+                    BackupStatus("Export failed: ${err.message ?: "unknown error"}", true)
+                }
+            )
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        backupStatus = null
+        importBusy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = readBackupText(context, uri)
+                    backupManager.prepareImport(text)
+                }
+            }
+            importBusy = false
+            result.fold(
+                onSuccess = { plan -> pendingImport = plan },
+                onFailure = { err ->
+                    backupStatus = BackupStatus("Import failed: ${err.message ?: "invalid backup file"}", true)
+                }
+            )
+        }
+    }
+
+    pendingImport?.let { plan ->
+        AlertDialog(
+            onDismissRequest = { if (!importBusy) pendingImport = null },
+            title = {
+                Text(
+                    text = "Import backup?",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Merges ${plan.combos.size} combos and ${plan.payloads.size} payloads into GhostHID. Existing items with the same name are overwritten; other current items stay.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (plan.skipped > 0) {
+                        Text(
+                            text = "${plan.skipped} invalid entries will be skipped.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    Text(
+                        text = if (plan.settings != null) {
+                            "Preferences, pinned favorites, and quick-send history from the backup replace current values."
+                        } else {
+                            "Pinned favorites and quick-send history from the backup replace current values. Preferences stay unchanged."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "The backup file is unencrypted and includes non-secure payload values. Secure payload values never leave Keystore and are not in the file; existing secure values with matching names are kept, and new secure entries start empty.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !importBusy,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        importBusy = true
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching { backupManager.applyImport(plan) }
+                            }
+                            importBusy = false
+                            pendingImport = null
+                            backupStatus = result.fold(
+                                onSuccess = { summary ->
+                                    val suffix = if (summary.skipped > 0) " (${summary.skipped} skipped)." else "."
+                                    BackupStatus(
+                                        "Imported ${summary.combos} combos and ${summary.payloads} payloads$suffix",
+                                        isError = false
+                                    )
+                                },
+                                onFailure = { err ->
+                                    BackupStatus("Import failed: ${err.message ?: "unknown error"}", true)
+                                }
+                            )
+                        }
+                    }
+                ) {
+                    Text(if (importBusy) "Importing..." else "Import")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingImport = null },
+                    enabled = !importBusy
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     if (showResetDialog) {
         AlertDialog(
@@ -656,7 +818,150 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            // Category 7: Backup & Restore
+            item(key = "cat_backup") {
+                val isExpanded = expandedCategory == "backup"
+                val backupAccent = Color(0xFF42A5F5)
+                val backupContainer = MaterialTheme.colorScheme.surfaceContainerHigh
+                val onBackupContainer = MaterialTheme.colorScheme.onSurface
+
+                ExpressiveCategoryCard(
+                    title = "Backup & Restore",
+                    subtitle = "Export or import combos, payloads, preferences, pins, and quick-send history",
+                    icon = Icons.Default.Backup,
+                    iconShape = ExpressiveShapes.Diamond,
+                    categoryColor = backupAccent,
+                    categoryContainerColor = backupContainer,
+                    categoryOnContainerColor = onBackupContainer,
+                    isExpanded = isExpanded,
+                    onToggleExpand = { expandedCategory = if (isExpanded) null else "backup" }
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Text(
+                            text = "Backup files are unencrypted portable JSON and include non-secure payload values. Secure payload values are never exported; they stay in this phone's Android Keystore.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    exportLauncher.launch(backupFileName())
+                                },
+                                enabled = !exportBusy && !importBusy,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(54.dp),
+                                shape = CircleShape
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FileDownload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (exportBusy) "Exporting..." else "Export",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            Button(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    importLauncher.launch(arrayOf("*/*"))
+                                },
+                                enabled = !exportBusy && !importBusy,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(54.dp),
+                                shape = CircleShape
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FileUpload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (importBusy) "Reading..." else "Import",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        backupStatus?.let { status ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (status.isError) {
+                                    MaterialTheme.colorScheme.errorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                },
+                                contentColor = if (status.isError) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = status.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+}
+
+private data class BackupStatus(
+    val text: String,
+    val isError: Boolean
+)
+
+private fun backupFileName(): String {
+    val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+    return "ghosthid-backup-$stamp.json"
+}
+
+private fun readBackupText(context: Context, uri: Uri): String {
+    val input = context.contentResolver.openInputStream(uri)
+        ?: throw BackupException("Could not open the selected file")
+    val bytes = input.use { stream ->
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = stream.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > BackupFile.MAX_FILE_BYTES) {
+                throw BackupException("Backup file is too large (max 5 MB)")
+            }
+            out.write(buffer, 0, read)
+        }
+        out.toByteArray()
+    }
+    return String(bytes, Charsets.UTF_8)
+}
+
+private fun writeBackupText(context: Context, uri: Uri, text: String) {
+    val output = context.contentResolver.openOutputStream(uri, "wt")
+        ?: throw BackupException("Could not open the selected file for writing")
+    output.use { stream ->
+        stream.write(text.toByteArray(Charsets.UTF_8))
+        stream.flush()
     }
 }
 

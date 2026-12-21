@@ -63,6 +63,11 @@ class SettingsRepository(context: Context) {
         }
     }
 
+    fun replace(settings: AppSettings) {
+        _settings.value = settings
+        persist(settings)
+    }
+
     fun resetToDefaults() {
         val defaults = AppSettings()
         _settings.value = defaults

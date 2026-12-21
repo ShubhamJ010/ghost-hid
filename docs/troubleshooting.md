@@ -1,13 +1,13 @@
 # GhostHID Troubleshooting and Operational Runbook
 
-This guide provides recovery procedures for connection, pairing, power management, and credential issues encountered when running GhostHID.
+This guide provides recovery procedures for ADB, pairing, Bluetooth, power management, library/cache, and secure payload issues encountered when running GhostHID.
 
 ---
 
 ## 1. ADB Connection and Authorization Issues
 
 ### Symptoms
-- `ghid` exits with error: `no android devices found`
+- `ghid` exits with code 2 and error code `transport_error` (ADB unavailable, no device, or unauthorized)
 - `adb devices` shows `<device_id> unauthorized` or `<device_id> offline`
 
 ### Root Cause
@@ -45,11 +45,10 @@ If using Wireless Debugging on Android 11+:
    ```bash
    adb connect 192.168.1.80:<connect_port>
    ```
-5. Update your `ghid` default wireless endpoint in `~/.config/ghid/config.json`:
-   ```json
-   {
-     "wireless_adb_address": "192.168.1.80:41839"
-   }
+5. Check the phone is visible to `adb`:
+   ```bash
+   adb devices
+   ghid status --format json
    ```
 
 ---
@@ -73,16 +72,16 @@ If using Wireless Debugging on Android 11+:
 3. Click the three dots menu and select **Remove device**.
 
 #### Step 2: Unpair on the Phone
-In the GhostHID Android app, unpair the Windows laptop, or run through CLI:
+In the GhostHID Android app, unpair the Windows laptop, or run through the CLI (destructive, needs `--yes` in JSON/non-TTY mode):
 ```bash
-ghid unpair
+ghid unpair --yes
 ```
 
 #### Step 3: Register HID SDP Record Before Pairing
 Ensure GhostHID is actively running with both keyboard and mouse descriptors registered:
 ```bash
 ghid start
-ghid status --json
+ghid status --format json
 ```
 Confirm that `"registered": true` is returned.
 
@@ -107,7 +106,8 @@ L2CAP control and interrupt channels dropped due to physical range, interference
 ### Recovery Steps
 1. Cycle the Bluetooth connection from `ghid`:
    ```bash
-   ghid reconnect
+   ghid disconnect
+   ghid connect
    ```
 2. If the connection fails to recover, restart the Android gateway service:
    ```bash
@@ -117,7 +117,7 @@ L2CAP control and interrupt channels dropped due to physical range, interference
    ```
 3. Inspect the live gateway logs to verify L2CAP handshake:
    ```bash
-   ghid logs -n 30
+   ghid logs --lines 30
    ```
    Look for:
    `onConnectionStateChanged: [target] -> CONNECTED`
@@ -157,28 +157,41 @@ GhostHID implements an ongoing foreground notification (`IMPORTANCE_LOW`) to pre
 
 ---
 
-## 6. macOS Keychain Access in Headless and SSH Sessions
+## 6. Secure Payload Values and ADB Transport
 
-### Symptoms
-- `ghid login` fails with: `security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain` or prompts for password interactively.
-- Occurs when running `ghid` over SSH or in automated cron scripts.
+### `secure_payload_device_only`
+`ghid payloads show <name>` returns this error for secure payloads. Values live only in Android Keystore and never go to the CLI. Reference the payload in a sequence such as `{PASSWORD}` instead.
 
-### Root Cause
-macOS locks the user keychain when there is no active GUI login session, or requires unlocking before a non-interactive shell can access stored secrets.
+### Cache or library mismatch
+If `ghid combos list` or `--dry-run` shows old data, refresh from the phone:
 
-### Recovery Steps
-Unlock the login keychain in your script or SSH profile before invoking `ghid`:
 ```bash
-security unlock-keychain -p "<your_macos_login_password>" ~/Library/Keychains/login.keychain-db
+ghid sync
+ghid combos list --offline
 ```
 
-Verify credential availability:
+If the mirror is missing, update and start the GhostHID app (`ghid setup`). The CLI needs app version 0.3.0 or newer for library broadcasts. Run `ghid doctor --format json` to check APK, transport, and cache state.
+
+### Idempotency key reuse
+Reusing `--idempotency-key` with different arguments returns `idempotency_key_reuse` (exit 3). Use a new key for a different request.
+
+---
+
+## 7. Backing Up the Library and Updating the App
+
+The app-private library in `filesDir` and Android Keystore secrets cannot be read from the host. The scrubbed external mirror can be copied before an update:
+
 ```bash
-ghid creds status --json
+adb shell cat /sdcard/Android/data/com.sj010.ghid/files/combos.json > combos.backup.json
+adb shell cat /sdcard/Android/data/com.sj010.ghid/files/payloads.json > payloads.backup.json
 ```
 
-If you do not want to use macOS Keychain, provide credentials directly at execution time:
+Install updates with `adb install -r build/ghost-hid.apk` (or `ghid install-apk`). Do **not** uninstall the app or clear its data: that deletes the internal library and Android Keystore secrets. After the update, the app migrates legacy external files into `filesDir` once, then uses the external files only as a scrubbed mirror.
+
+Secure payload values cannot be exported. A data-preserving install keeps them in Keystore; reference them from sequences as `{NAME}` after the update. Check the result with:
+
 ```bash
-ghid login -u "Administrator" -p "SecretPassword123"
+ghid sync
+ghid combos list --format json
+ghid payloads list --format json
 ```
-Direct command-line passwords bypass Keychain retrieval.

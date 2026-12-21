@@ -56,9 +56,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sj010.ghid.GhostHidApp
@@ -66,7 +68,10 @@ import com.sj010.ghid.domain.model.Combo
 import com.sj010.ghid.domain.model.TargetOs
 import com.sj010.ghid.service.HidService
 import com.sj010.ghid.ui.common.os.OsGlyph
+import com.sj010.ghid.ui.common.sequence.PayloadSuggestionRow
 import com.sj010.ghid.ui.common.sequence.SequencePreview
+import com.sj010.ghid.ui.common.sequence.applyPayloadCompletion
+import com.sj010.ghid.ui.common.sequence.findPayloadCompletion
 
 import com.sj010.ghid.ui.theme.ExpressiveShapes
 
@@ -100,6 +105,13 @@ fun ComboEditorScreen(
     val knownPayloads = remember(payloadsSnapshot, initial) {
         GhostHidApp.instance.payloadRepository.knownNames() +
             initial?.payloads.orEmpty().keys.map { it.uppercase(Locale.ROOT) }
+    }
+    val payloadNames = remember(payloadsSnapshot, initial) {
+        (payloadsSnapshot.map { it.name } + initial?.payloads.orEmpty().keys).distinct()
+    }
+    var sequenceField by remember(state) { mutableStateOf(TextFieldValue(state.scheme)) }
+    val payloadCompletion = remember(sequenceField, payloadNames) {
+        findPayloadCompletion(sequenceField.text, sequenceField.selection, payloadNames)
     }
 
     ModalBottomSheet(
@@ -264,8 +276,11 @@ fun ComboEditorScreen(
                     )
 
                     OutlinedTextField(
-                        value = state.scheme,
-                        onValueChange = { state.scheme = it },
+                        value = sequenceField,
+                        onValueChange = {
+                            sequenceField = it
+                            state.scheme = it.text
+                        },
                         label = { Text("Sequence") },
                         placeholder = { Text("{ctrl+l}{100ms}", fontFamily = FontFamily.Monospace) },
                         modifier = Modifier.fillMaxWidth(),
@@ -285,8 +300,11 @@ fun ComboEditorScreen(
                         },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                         trailingIcon = {
-                            if (state.scheme.isNotEmpty()) {
-                                IconButton(onClick = { state.scheme = "" }) {
+                            if (sequenceField.text.isNotEmpty()) {
+                                IconButton(onClick = {
+                                    state.scheme = ""
+                                    sequenceField = TextFieldValue("")
+                                }) {
                                     Icon(Icons.Default.Clear, contentDescription = "Clear sequence")
                                 }
                             }
@@ -298,6 +316,17 @@ fun ComboEditorScreen(
                         )
                     )
 
+                    if (payloadCompletion != null) {
+                        PayloadSuggestionRow(
+                            suggestions = payloadCompletion.suggestions,
+                            onPick = { name ->
+                                val applied = applyPayloadCompletion(sequenceField.text, payloadCompletion, name)
+                                sequenceField = applied
+                                state.scheme = applied.text
+                            }
+                        )
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -306,7 +335,9 @@ fun ComboEditorScreen(
                             onClick = {
                                 val clip = clipboard.getText()?.text
                                 if (!clip.isNullOrBlank()) {
-                                    state.scheme = clip.trim()
+                                    val text = clip.trim()
+                                    state.scheme = text
+                                    sequenceField = TextFieldValue(text, TextRange(text.length))
                                 }
                             },
                             modifier = Modifier

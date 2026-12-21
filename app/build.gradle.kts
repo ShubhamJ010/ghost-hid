@@ -46,8 +46,8 @@ android {
         applicationId = "com.sj010.ghid"
         minSdk = 28
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.2.3"
+        versionCode = 13
+        versionName = "0.4.0"
     }
 
     signingConfigs {
