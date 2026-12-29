@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-29
+
+### Added
+- **Trackpad middle click and multi-finger clicks.** Tap the wheel chip in the scroll rail or 3-finger-tap the pad for a real HID middle click (`0x04`); 2-finger-tap is right click. Rail scrolling still wins when the finger moves, even from the middle chip, so it never blocks scroll drags.
+- **Gesture-only drag for Task View / Mission Control.** Slide two fingers on the pad to hold LEFT and drag without a preliminary click, then release on lift or finger-count change; double-tap-and-hold (or slide) still drags with one finger. Taps stay distinct: 2-finger tap is right click, 3-finger tap is middle click. No extra button was added to the click deck.
+- **Trackpad gesture hints.** The idle pad lists the 2-finger slide, 2-finger right tap, and 3-finger middle tap; two fingers landing shows `SLIDE TO GRAB` before the grab threshold.
+
 ## [0.4.0] - 2026-12-21
 
 ### Added
@@ -138,10 +145,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hardware-encrypted payload vault backed by Android Keystore.
 - ADB/CLI companion (`ghid-cli`) for terminal and agent automation.
 
+[0.4.1]: https://github.com/ShubhamJ010/ghost-hid/releases/tag/v0.4.1
 [0.2.3]: https://github.com/ShubhamJ010/ghost-hid/releases/tag/v0.2.3
 [0.2.2]: https://github.com/ShubhamJ010/ghost-hid/releases/tag/v0.2.2
 [0.2.1]: https://github.com/ShubhamJ010/ghost-hid/releases/tag/v0.2.1
 [0.2.0]: https://github.com/ShubhamJ010/ghost-hid/releases/tag/v0.2.0
 [0.1.1]: https://github.com/ShubhamJ010/ghost-hid/releases/tag/v0.1.1
 [0.1.0]: https://github.com/ShubhamJ010/ghost-hid/releases/tag/v0.1.0
-[Unreleased]: https://github.com/ShubhamJ010/ghost-hid/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/ShubhamJ010/ghost-hid/compare/v0.4.1...HEAD
