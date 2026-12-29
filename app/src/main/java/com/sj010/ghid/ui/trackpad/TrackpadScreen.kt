@@ -22,7 +22,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,10 +78,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -96,6 +98,7 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Virtual trackpad with notification-style Gestures pull-down shade.
@@ -129,17 +132,47 @@ fun TrackpadScreen(
     }
 
     var activeGestureHud by remember { mutableStateOf<TrackpadGesture?>(null) }
+    var clickHud by remember { mutableStateOf<ClickHud?>(null) }
+    var clickHudToken by remember { mutableIntStateOf(0) }
+
+    fun showClickHud(hud: ClickHud) {
+        clickHudToken += 1
+        val token = clickHudToken
+        activeGestureHud = null
+        clickHud = hud
+        scope.launch {
+            delay(1200)
+            if (clickHudToken == token) {
+                clickHud = null
+            }
+        }
+    }
 
     val handleTriggerGesture: (TrackpadGesture) -> Unit = { gesture ->
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         val combo = gesture.comboFor(targetOs)
         service?.executeCombo(combo)
+        clickHud = null
         activeGestureHud = gesture
         scope.launch {
             delay(2200)
             if (activeGestureHud == gesture) {
                 activeGestureHud = null
             }
+        }
+    }
+
+    val handleGestureTap: (MouseButton) -> Unit = { button ->
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        service?.sendMouseButton(button)
+        when (button) {
+            MouseButton.RIGHT -> showClickHud(
+                ClickHud(button = button, title = "RIGHT CLICK", subtitle = "2-finger tap")
+            )
+            MouseButton.MIDDLE -> showClickHud(
+                ClickHud(button = button, title = "MIDDLE CLICK", subtitle = "3-finger tap")
+            )
+            else -> Unit
         }
     }
 
@@ -172,7 +205,9 @@ fun TrackpadScreen(
                     motion = motion,
                     isLinked = isLinked,
                     activeGestureHud = activeGestureHud,
+                    clickHud = clickHud,
                     targetOs = targetOs,
+                    onGestureTap = handleGestureTap,
                     onMultiFingerGesture = handleTriggerGesture
                 )
                 Column(
@@ -197,7 +232,18 @@ fun TrackpadScreen(
                             .fillMaxWidth()
                             .weight(1f),
                         service = service,
-                        config = config
+                        config = config,
+                        enabled = isLinked,
+                        onMiddleClick = {
+                            service?.sendMouseButton(MouseButton.MIDDLE)
+                            showClickHud(
+                                ClickHud(
+                                    button = MouseButton.MIDDLE,
+                                    title = "MIDDLE CLICK",
+                                    subtitle = "Rail wheel tap"
+                                )
+                            )
+                        }
                     )
                     ScrollStepKey(
                         modifier = Modifier
@@ -236,6 +282,13 @@ fun TrackpadScreen(
     }
 }
 
+/** Transient confirmation shown on the pad after a gesture-triggered click. */
+private data class ClickHud(
+    val button: MouseButton,
+    val title: String,
+    val subtitle: String
+)
+
 // -----------------------------------------------------------------------------
 // Pointer surface
 // -----------------------------------------------------------------------------
@@ -273,7 +326,9 @@ private fun PointerPad(
     motion: PointerMotionState,
     isLinked: Boolean,
     activeGestureHud: TrackpadGesture?,
+    clickHud: ClickHud?,
     targetOs: TargetOs,
+    onGestureTap: (MouseButton) -> Unit,
     onMultiFingerGesture: (TrackpadGesture) -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
@@ -281,6 +336,7 @@ private fun PointerPad(
 
     var pressed by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
+    var isGrabHint by remember { mutableStateOf(false) }
     var touch by remember { mutableStateOf<Offset?>(null) }
     var rippleOrigin by remember { mutableStateOf(Offset.Zero) }
     val ripple = remember { Animatable(1f) }
@@ -354,13 +410,6 @@ private fun PointerPad(
                 targetOs = targetOs,
                 onPressedChange = { pressed = it },
                 onTouchChange = { touch = it },
-                onTapRipple = { pos ->
-                    rippleOrigin = pos
-                    scope.launch {
-                        ripple.snapTo(0f)
-                        ripple.animateTo(1f, tween(360, easing = FastOutSlowInEasing))
-                    }
-                },
                 onDraggingChange = { dragging ->
                     if (dragging && !isDragging) {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -369,6 +418,15 @@ private fun PointerPad(
                     }
                     isDragging = dragging
                 },
+                onGrabHintChange = { isGrabHint = it },
+                onTapRipple = { pos ->
+                    rippleOrigin = pos
+                    scope.launch {
+                        ripple.snapTo(0f)
+                        ripple.animateTo(1f, tween(360, easing = FastOutSlowInEasing))
+                    }
+                },
+                onGestureTap = onGestureTap,
                 onMultiFingerGesture = onMultiFingerGesture
             ),
         contentAlignment = Alignment.Center
@@ -401,11 +459,21 @@ private fun PointerPad(
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
             )
+            if (isLinked) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "2-finger slide: grab · 2-tap: right · 3-tap: middle",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2
+                )
+            }
         }
 
-        // Drag / Grab HUD Overlay
+        // Grab hint / active drag HUD Overlay
         AnimatedVisibility(
-            visible = isDragging,
+            visible = isDragging || isGrabHint,
             enter = scaleIn(spring(stiffness = 500f)) + fadeIn(),
             exit = scaleOut(spring(stiffness = 500f)) + fadeOut(),
             modifier = Modifier
@@ -440,13 +508,13 @@ private fun PointerPad(
 
                     Column {
                         Text(
-                            text = "HOLD & DRAG",
+                            text = if (isDragging) "HOLD & DRAG" else "SLIDE TO GRAB",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Black,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Text(
-                            text = "Window / Item Grabbed",
+                            text = if (isDragging) "Window / Item grabbed" else "2-finger drag",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -508,15 +576,71 @@ private fun PointerPad(
                 }
             }
         }
+
+        // Gesture-triggered mouse button confirmation HUD
+        AnimatedVisibility(
+            visible = !isDragging && activeGestureHud == null && clickHud != null,
+            enter = scaleIn(spring(stiffness = 500f)) + fadeIn(),
+            exit = scaleOut(spring(stiffness = 500f)) + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 18.dp)
+        ) {
+            clickHud?.let { hud ->
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                    shadowElevation = 8.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            MouseButtonGlyph(
+                                button = hud.button,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+
+                        Column {
+                            Text(
+                                text = hud.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Black,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = hud.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 /**
  * Handles pointer events on the trackpad.
  * Supports:
- * - 1-finger drag: relative cursor motion
- * - 1-finger tap: left click
- * - 1-finger double tap: double left click
+ * - 1-finger move: relative cursor motion
+ * - 1-finger tap: left click; double tap: twice left click
+ * - Double tap and hold (or slide): hold LEFT and drag
+ * - 2-finger slide: hold LEFT and drag (Task View / Mission Control thumbnails)
+ * - 2-finger tap: right click
+ * - 3-finger tap: middle click
  * - 3-finger & 4-finger swipes (Up, Down, Left, Right)
  */
 private fun Modifier.trackpadGestures(
@@ -527,14 +651,17 @@ private fun Modifier.trackpadGestures(
     targetOs: TargetOs,
     onPressedChange: (Boolean) -> Unit,
     onTouchChange: (Offset?) -> Unit,
-    onTapRipple: (Offset) -> Unit,
     onDraggingChange: (Boolean) -> Unit,
+    onGrabHintChange: (Boolean) -> Unit,
+    onTapRipple: (Offset) -> Unit,
+    onGestureTap: (MouseButton) -> Unit,
     onMultiFingerGesture: (TrackpadGesture) -> Unit
 ): Modifier = pointerInput(isLinked, config, targetOs) {
     val tapTimeoutMs = config.tapMaxDurationMs
     val doubleTapTimeoutMs = 320L
+    val doubleTapHoldMs = 180L
     val slopPx = 10.dp.toPx()
-    val dragStartPx = config.dragStartDp.dp.toPx()
+    val dragSlopPx = slopPx + config.dragStartDp.dp.toPx()
     val gestureThresholdPx = 45.dp.toPx()
 
     var lastTapUpTime = 0L
@@ -547,139 +674,254 @@ private fun Modifier.trackpadGestures(
         motion.reset()
 
         val downTime = System.currentTimeMillis()
-        var moved = false
-        var lastPos = down.position
-        val pointerId = down.id
-
         val isDoubleTapCandidate = (downTime - lastTapUpTime) <= doubleTapTimeoutMs &&
             (down.position - lastTapPos).getDistance() <= slopPx * 2.5f
 
-        var isDragging = false
-
-        // Multi-touch tracking
-        var multiTouchFired = false
         val initialPointers = mutableMapOf<Long, Offset>()
         initialPointers[down.id.value] = down.position
 
-        while (true) {
-            val event = awaitPointerEvent()
-            val pressedChanges = event.changes.filter { it.pressed }
+        var lastSinglePos = down.position
+        var maxFingerCount = 1
+        var maxFingerTravel = 0f
+        var multiTouchFired = false
+        var isDragging = false
+        var dragFinished = false
+        var dragWithTwoFingers = false
+        var twoFingerTravel = 0f
+        var twoFingerCentroid: Offset? = null
+        var grabHint = false
 
-            if (pressedChanges.isEmpty()) {
-                onPressedChange(false)
-                onTouchChange(null)
+        fun setGrabHint(value: Boolean) {
+            if (grabHint == value) return
+            grabHint = value
+            onGrabHintChange(value)
+        }
 
-                val upTime = System.currentTimeMillis()
-                val duration = upTime - downTime
-                val totalDist = (lastPos - down.position).getDistance()
+        fun startDrag(twoFingers: Boolean) {
+            if (isDragging || dragFinished) return
+            isDragging = true
+            dragWithTwoFingers = twoFingers
+            setGrabHint(false)
+            onDraggingChange(true)
+            if (isLinked) {
+                service?.setMouseButton(MouseButton.LEFT, true)
+            }
+        }
 
-                if (isDragging) {
-                    isDragging = false
-                    onDraggingChange(false)
-                    if (isLinked) {
-                        service?.setMouseButton(MouseButton.LEFT, false)
-                    }
-                    lastTapUpTime = 0L
-                    lastTapPos = Offset.Zero
-                } else if (!moved && !multiTouchFired && duration <= tapTimeoutMs && totalDist <= slopPx && isLinked) {
-                    val isDouble = isDoubleTapCandidate
+        fun releaseDrag() {
+            if (!isDragging) return
+            isDragging = false
+            dragFinished = true
+            setGrabHint(false)
+            onDraggingChange(false)
+            if (isLinked) {
+                service?.setMouseButton(MouseButton.LEFT, false)
+            }
+        }
 
-                    onTapRipple(lastPos)
-                    if (isDouble) {
-                        service?.sendMouseButton(MouseButton.LEFT)
-                        service?.sendMouseButton(MouseButton.LEFT)
+        // Second tap held stationary: promote it into a drag instead of waiting for lift.
+        var pendingEvent: PointerEvent? = null
+        if (isDoubleTapCandidate) {
+            val firstEvent = withTimeoutOrNull(doubleTapHoldMs) { awaitPointerEvent() }
+            if (firstEvent == null) {
+                startDrag(twoFingers = false)
+            } else {
+                pendingEvent = firstEvent
+            }
+        }
+
+        try {
+            while (true) {
+                val event = pendingEvent ?: awaitPointerEvent()
+                pendingEvent = null
+                val pressedChanges = event.changes.filter { it.pressed }
+
+                if (pressedChanges.isEmpty()) {
+                    onPressedChange(false)
+                    onTouchChange(null)
+                    setGrabHint(false)
+
+                    if (isDragging) {
+                        releaseDrag()
                         lastTapUpTime = 0L
                         lastTapPos = Offset.Zero
-                    } else {
-                        service?.sendMouseButton(MouseButton.LEFT)
-                        lastTapUpTime = upTime
-                        lastTapPos = lastPos
+                        break
                     }
-                }
-                break
-            }
 
-            // Record multi-touch points
-            pressedChanges.forEach { change ->
-                if (!initialPointers.containsKey(change.id.value)) {
-                    initialPointers[change.id.value] = change.position
-                }
-            }
+                    val upTime = System.currentTimeMillis()
+                    val duration = upTime - downTime
 
-            // Check for 3-finger or 4-finger swipes
-            if (!multiTouchFired && initialPointers.size in 3..4 && pressedChanges.size in 3..4) {
-                if (isDragging) {
-                    isDragging = false
-                    onDraggingChange(false)
-                    if (isLinked) service?.setMouseButton(MouseButton.LEFT, false)
-                }
-
-                var dxSum = 0f
-                var dySum = 0f
-                var validCount = 0
-
-                pressedChanges.forEach { change ->
-                    val origin = initialPointers[change.id.value]
-                    if (origin != null) {
-                        dxSum += (change.position.x - origin.x)
-                        dySum += (change.position.y - origin.y)
-                        validCount++
-                    }
-                }
-
-                if (validCount >= 3) {
-                    val dxAvg = dxSum / validCount
-                    val dyAvg = dySum / validCount
-                    val distance = hypot(dxAvg, dyAvg)
-
-                    if (distance >= gestureThresholdPx) {
-                        val fingerCount = if (validCount >= 4) FingerCount.FOUR else FingerCount.THREE
-                        val direction = if (abs(dyAvg) > abs(dxAvg)) {
-                            if (dyAvg < 0) GestureDirection.UP else GestureDirection.DOWN
-                        } else {
-                            if (dxAvg < 0) GestureDirection.LEFT else GestureDirection.RIGHT
+                    if (!dragFinished && !multiTouchFired && isLinked &&
+                        duration <= tapTimeoutMs && maxFingerTravel <= slopPx
+                    ) {
+                        when (maxFingerCount) {
+                            1 -> {
+                                onTapRipple(lastSinglePos)
+                                service?.sendMouseButton(MouseButton.LEFT)
+                                if (isDoubleTapCandidate) {
+                                    lastTapUpTime = 0L
+                                    lastTapPos = Offset.Zero
+                                } else {
+                                    lastTapUpTime = upTime
+                                    lastTapPos = lastSinglePos
+                                }
+                            }
+                            2 -> {
+                                lastTapUpTime = 0L
+                                lastTapPos = Offset.Zero
+                                onGestureTap(MouseButton.RIGHT)
+                            }
+                            3 -> {
+                                lastTapUpTime = 0L
+                                lastTapPos = Offset.Zero
+                                onGestureTap(MouseButton.MIDDLE)
+                            }
                         }
+                    } else {
+                        lastTapUpTime = 0L
+                        lastTapPos = Offset.Zero
+                    }
+                    break
+                }
 
-                        val gesture = TrackpadGestureRegistry.find(fingerCount, direction)
-                        if (gesture != null) {
-                            multiTouchFired = true
-                            onMultiFingerGesture(gesture)
+                maxFingerCount = maxOf(maxFingerCount, pressedChanges.size)
+                pressedChanges.forEach { change ->
+                    val id = change.id.value
+                    val origin = initialPointers[id]
+                    if (origin == null) {
+                        initialPointers[id] = change.position
+                    } else {
+                        maxFingerTravel = maxOf(
+                            maxFingerTravel,
+                            (change.position - origin).getDistance()
+                        )
+                    }
+                }
+
+                // Lifting or adding a finger ends an active drag immediately so LEFT
+                // never stays stuck down.
+                if (isDragging) {
+                    val expected = if (dragWithTwoFingers) 2 else 1
+                    if (pressedChanges.size != expected) {
+                        releaseDrag()
+                    }
+                }
+
+                // 2-finger slide becomes a LEFT-held drag once it moves past the slop.
+                if (!multiTouchFired && maxFingerCount == 2 &&
+                    pressedChanges.size == 2 && !dragFinished
+                ) {
+                    val centroid = Offset(
+                        x = (pressedChanges[0].position.x + pressedChanges[1].position.x) / 2f,
+                        y = (pressedChanges[0].position.y + pressedChanges[1].position.y) / 2f
+                    )
+                    val previous = twoFingerCentroid
+                    twoFingerCentroid = centroid
+
+                    if (previous != null) {
+                        val delta = centroid - previous
+                        if (!isDragging) {
+                            twoFingerTravel += delta.getDistance()
+                            if (twoFingerTravel >= dragSlopPx) {
+                                startDrag(twoFingers = true)
+                            }
+                        }
+                        if (isDragging && dragWithTwoFingers) {
+                            onTouchChange(centroid)
+                            if (isLinked) {
+                                motion.drag(delta.x, delta.y) { dx, dy ->
+                                    service?.sendMouseMove(dx, dy)
+                                }
+                            }
                             pressedChanges.forEach { it.consume() }
                         }
                     }
+                } else if (pressedChanges.size != 2) {
+                    twoFingerCentroid = null
                 }
-            }
 
-            // 1-finger relative mouse cursor movement & tap-drag
-            if (!multiTouchFired) {
-                val primaryChange = pressedChanges.firstOrNull { it.id == pointerId } ?: pressedChanges.first()
-                val delta = primaryChange.position - lastPos
-                lastPos = primaryChange.position
-                onTouchChange(primaryChange.position)
+                setGrabHint(
+                    !isDragging && !dragFinished && !multiTouchFired &&
+                        maxFingerCount == 2 && pressedChanges.size == 2
+                )
 
-                // Double-tap hold-to-drag initiation
-                if (isDoubleTapCandidate && !isDragging) {
-                    val totalTravel = (primaryChange.position - down.position).getDistance()
-                    val timeHeld = System.currentTimeMillis() - downTime
-                    if (totalTravel >= dragStartPx || timeHeld >= 180L) {
-                        isDragging = true
-                        onDraggingChange(true)
-                        if (isLinked) {
-                            service?.setMouseButton(MouseButton.LEFT, true)
+                // 3-finger and 4-finger swipes.
+                if (!dragFinished && !multiTouchFired && pressedChanges.size in 3..4) {
+                    var dxSum = 0f
+                    var dySum = 0f
+                    var validCount = 0
+
+                    pressedChanges.forEach { change ->
+                        val origin = initialPointers[change.id.value]
+                        if (origin != null) {
+                            dxSum += (change.position.x - origin.x)
+                            dySum += (change.position.y - origin.y)
+                            validCount++
+                        }
+                    }
+
+                    if (validCount >= 3) {
+                        val dxAvg = dxSum / validCount
+                        val dyAvg = dySum / validCount
+                        val distance = hypot(dxAvg, dyAvg)
+
+                        if (distance >= gestureThresholdPx) {
+                            val fingerCount = if (pressedChanges.size >= 4) FingerCount.FOUR else FingerCount.THREE
+                            val direction = if (abs(dyAvg) > abs(dxAvg)) {
+                                if (dyAvg < 0) GestureDirection.UP else GestureDirection.DOWN
+                            } else {
+                                if (dxAvg < 0) GestureDirection.LEFT else GestureDirection.RIGHT
+                            }
+
+                            val gesture = TrackpadGestureRegistry.find(fingerCount, direction)
+                            if (gesture != null) {
+                                multiTouchFired = true
+                                lastTapUpTime = 0L
+                                lastTapPos = Offset.Zero
+                                onMultiFingerGesture(gesture)
+                                pressedChanges.forEach { it.consume() }
+                            }
                         }
                     }
                 }
 
-                if (delta.getDistance() > 0.5f) {
-                    moved = true
-                    if (isLinked) {
-                        motion.drag(delta.x, delta.y) { dx, dy ->
-                            service?.sendMouseMove(dx, dy)
+                // 1-finger relative cursor motion. Multi-finger touches never move the cursor.
+                if (!multiTouchFired && maxFingerCount == 1) {
+                    val change = pressedChanges.firstOrNull { it.id == down.id }
+                    if (change != null) {
+                        val delta = change.position - lastSinglePos
+                        lastSinglePos = change.position
+                        onTouchChange(change.position)
+
+                        // Double-tap-and-slide promotes the second tap into a drag.
+                        if (isDoubleTapCandidate && !isDragging && !dragFinished &&
+                            maxFingerTravel >= dragSlopPx
+                        ) {
+                            startDrag(twoFingers = false)
+                        }
+
+                        if (delta.getDistance() > 0.5f) {
+                            if (isLinked) {
+                                motion.drag(delta.x, delta.y) { dx, dy ->
+                                    service?.sendMouseMove(dx, dy)
+                                }
+                            }
+                            change.consume()
                         }
                     }
-                    primaryChange.consume()
                 }
             }
+        } finally {
+            setGrabHint(false)
+            if (isDragging) {
+                isDragging = false
+                onDraggingChange(false)
+                if (isLinked) {
+                    service?.setMouseButton(MouseButton.LEFT, false)
+                }
+            }
+            onPressedChange(false)
+            onTouchChange(null)
         }
     }
 }
@@ -755,44 +997,88 @@ private fun DrawScope.drawTapRipple(
 // -----------------------------------------------------------------------------
 
 @Composable
-private fun ScrollRail(modifier: Modifier, service: HidService?, config: TrackpadConfig) {
+private fun ScrollRail(
+    modifier: Modifier,
+    service: HidService?,
+    config: TrackpadConfig,
+    enabled: Boolean,
+    onMiddleClick: () -> Unit
+) {
     val haptics = LocalHapticFeedback.current
     var dragY by remember { mutableStateOf<Float?>(null) }
+    var middleHeld by remember { mutableStateOf(false) }
+
+    val middleAlpha by animateFloatAsState(
+        targetValue = if (!enabled) 0.45f else if (dragY != null) 0.28f else 1f,
+        animationSpec = tween(140),
+        label = "railMiddleAlpha"
+    )
 
     val shape = RoundedCornerShape(14.dp)
     val accent = MaterialTheme.colorScheme.primary
     val tickColor = MaterialTheme.colorScheme.outlineVariant
+    val middleAccent = MaterialTheme.colorScheme.tertiary
 
     Box(
         modifier = modifier
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), shape)
-            .pointerInput(service, config) {
-                val accumulator = WheelAccumulator(config.scrollStepDp.dp.toPx())
-                detectVerticalDragGestures(
-                    onDragStart = { offset ->
-                        accumulator.reset()
-                        dragY = offset.y
-                    },
-                    onDragEnd = {
-                        dragY = null
-                        accumulator.reset()
-                    },
-                    onDragCancel = {
-                        dragY = null
-                        accumulator.reset()
-                    },
-                    onVerticalDrag = { change, dragAmount ->
-                        change.consume()
-                        dragY = change.position.y
-                        val notches = accumulator.feed(dragAmount)
-                        if (notches != 0) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            service?.sendMouseMove(0, 0, wheel = notches)
+            .pointerInput(service, config, enabled) {
+                val halfHitWidth = 26.dp.toPx()
+                val halfHitHeight = 27.dp.toPx()
+                val touchSlop = viewConfiguration.touchSlop
+                val stepPx = config.scrollStepDp.dp.toPx()
+
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val accumulator = WheelAccumulator(stepPx)
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val onMiddle = abs(down.position.x - center.x) <= halfHitWidth &&
+                        abs(down.position.y - center.y) <= halfHitHeight
+                    var dragged = false
+                    var lastY = down.position.y
+                    var maxTravel = 0f
+                    if (onMiddle) middleHeld = true
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+
+                            val dy = change.position.y - lastY
+                            lastY = change.position.y
+                            maxTravel = maxOf(maxTravel, (change.position - down.position).getDistance())
+
+                            if (!dragged && maxTravel > touchSlop) {
+                                dragged = true
+                                middleHeld = false
+                            }
+
+                            if (dragged) {
+                                change.consume()
+                                dragY = change.position.y
+                                val notches = accumulator.feed(dy)
+                                if (notches != 0 && enabled) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    service?.sendMouseMove(0, 0, wheel = notches)
+                                }
+                            }
                         }
+                    } finally {
+                        dragY = null
+                        middleHeld = false
+                        accumulator.reset()
                     }
-                )
+
+                    // Only a stationary tap becomes Middle Click. Any vertical drag
+                    // scrolls, even when it started on the middle-button chip.
+                    if (!dragged && onMiddle && enabled) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onMiddleClick()
+                    }
+                }
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -800,23 +1086,47 @@ private fun ScrollRail(modifier: Modifier, service: HidService?, config: Trackpa
             dragY?.let { y -> drawScrollThumb(centerY = y, color = accent) }
         }
 
-        Text(
-            text = "SCROLL",
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.sp,
-                letterSpacing = 1.2.sp
-            ),
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-            maxLines = 1,
+        // Visual only: the rail owns all pointer input, so this chip never blocks scrolling.
+        Box(
             modifier = Modifier
                 .align(Alignment.Center)
+                .alpha(middleAlpha)
+                .size(width = 42.dp, height = 48.dp)
+                .clip(RoundedCornerShape(12.dp))
                 .background(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(5.dp)
+                    if (middleHeld) middleAccent else MaterialTheme.colorScheme.tertiaryContainer
                 )
-                .padding(horizontal = 5.dp, vertical = 3.dp)
-        )
+                .border(
+                    width = 1.2.dp,
+                    color = middleAccent.copy(alpha = if (middleHeld) 1f else 0.65f),
+                    shape = RoundedCornerShape(12.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            val contentColor = if (middleHeld) {
+                MaterialTheme.colorScheme.onTertiary
+            } else {
+                MaterialTheme.colorScheme.onTertiaryContainer
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                MouseButtonGlyph(
+                    button = MouseButton.MIDDLE,
+                    color = contentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "MID",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 9.sp,
+                        letterSpacing = 0.5.sp
+                    ),
+                    fontWeight = FontWeight.Black,
+                    color = contentColor,
+                    maxLines = 1
+                )
+            }
+        }
     }
 }
 
@@ -957,7 +1267,7 @@ private fun ClickDeck(
                 .weight(1f)
                 .fillMaxHeight(),
             label = "Left",
-            isRightButton = false,
+            button = MouseButton.LEFT,
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
             enabled = enabled,
@@ -969,7 +1279,7 @@ private fun ClickDeck(
                 .weight(1f)
                 .fillMaxHeight(),
             label = "Right",
-            isRightButton = true,
+            button = MouseButton.RIGHT,
             containerColor = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
             enabled = enabled,
@@ -983,7 +1293,7 @@ private fun ClickDeck(
 private fun PointerActionKey(
     modifier: Modifier,
     label: String,
-    isRightButton: Boolean,
+    button: MouseButton,
     containerColor: Color,
     contentColor: Color,
     enabled: Boolean,
@@ -1033,7 +1343,7 @@ private fun PointerActionKey(
         contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            MouseButtonGlyph(isRightButton = isRightButton, color = contentColor)
+            MouseButtonGlyph(button = button, color = contentColor)
             Spacer(modifier = Modifier.width(9.dp))
             Text(
                 text = label,
@@ -1047,10 +1357,14 @@ private fun PointerActionKey(
     }
 }
 
-/** Miniature mouse outline with the relevant half shaded. */
+/** Miniature mouse outline with the relevant button highlighted. */
 @Composable
-private fun MouseButtonGlyph(isRightButton: Boolean, color: Color) {
-    Canvas(modifier = Modifier.size(22.dp)) {
+private fun MouseButtonGlyph(
+    button: MouseButton,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(22.dp)) {
         val stroke = 1.6.dp.toPx()
         val corner = CornerRadius(5.5.dp.toPx(), 5.5.dp.toPx())
         val split = size.height * 0.44f
@@ -1060,15 +1374,29 @@ private fun MouseButtonGlyph(isRightButton: Boolean, color: Color) {
             cornerRadius = corner,
             style = Stroke(width = stroke)
         )
-        clipRect(
-            left = if (isRightButton) size.width / 2f else 0f,
-            right = if (isRightButton) size.width else size.width / 2f,
-            top = 0f,
-            bottom = split
-        ) {
+        if (button == MouseButton.LEFT || button == MouseButton.RIGHT) {
+            clipRect(
+                left = if (button == MouseButton.RIGHT) size.width / 2f else 0f,
+                right = if (button == MouseButton.RIGHT) size.width else size.width / 2f,
+                top = 0f,
+                bottom = split
+            ) {
+                drawRoundRect(
+                    color = color.copy(alpha = 0.38f),
+                    cornerRadius = corner
+                )
+            }
+        } else if (button == MouseButton.MIDDLE) {
+            val wheelWidth = size.width * 0.2f
+            val wheelHeight = size.height * 0.28f
             drawRoundRect(
-                color = color.copy(alpha = 0.38f),
-                cornerRadius = corner
+                color = color,
+                topLeft = Offset(
+                    x = size.width / 2f - wheelWidth / 2f,
+                    y = size.height * 0.18f
+                ),
+                size = Size(wheelWidth, wheelHeight),
+                cornerRadius = CornerRadius(wheelWidth / 2f, wheelWidth / 2f)
             )
         }
         drawLine(
